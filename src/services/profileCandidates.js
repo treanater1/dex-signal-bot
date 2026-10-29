@@ -8,6 +8,7 @@ const { getTokenPairsBatch } = require("../api/dexscreener");
 const { supabase } = require("./supabase");
 const { TIMEFRAMES, OUTCOME_CAPTURE_GRACE_MS } = require("./outcomes");
 const { computeExtremesUpdate } = require("./priceExtremes");
+const { enqueueTokenRisk } = require("./solana/solanaTokenRisk");
 const {
   OUTCOME_STATUS,
   MIN_MISSING_ATTEMPTS,
@@ -89,12 +90,13 @@ async function recordProfileCandidate({
     min_change_percent: marketCap ? 0 : null,
   };
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("profile_candidates")
     .upsert(row, {
       onConflict: "chain_id,token_address,payment_timestamp",
       ignoreDuplicates: true,
-    });
+    })
+    .select("id");
 
   if (error) {
     console.log(
@@ -105,6 +107,13 @@ async function recordProfileCandidate({
   }
 
   recordedCandidateKeys.add(key);
+
+  // Risk ölçümü yalnızca yeni eklenen adaylar için, ilk gözlem anında yapılır.
+  // Sinyaller de aday olarak kaydedildiği için iki grup aynı yöntemle ölçülür.
+  const candidateId = data?.[0]?.id;
+  if (candidateId && pair) {
+    enqueueTokenRisk({ chainId, tokenAddress, candidateId });
+  }
 }
 
 async function linkCandidateToSignal({

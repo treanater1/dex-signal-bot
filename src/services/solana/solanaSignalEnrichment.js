@@ -286,6 +286,7 @@ async function processSolanaSignalSnapshots() {
 }
 
 module.exports = {
+  heliusRpc,
   enrichSolanaSignal,
   fetchHolderSnapshot,
   processSolanaSignalSnapshots,
