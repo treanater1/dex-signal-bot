@@ -19,6 +19,9 @@ const MAX_BUNDLE_TRANSACTIONS = 40;
 const HOLDER_PAGE_LIMIT = 1000;
 const MAX_HOLDER_PAGES = 5;
 const MAX_QUEUE_LENGTH = 300;
+const DEV_SELL_PAGE_LIMIT = 100;
+const MAX_DEV_SELL_PAGES = 5;
+const TOP_HOLDER_COUNT = 10;
 
 const queue = [];
 const queuedTokens = new Set();
@@ -174,6 +177,78 @@ async function fetchHolderBalances(mint) {
   return { holders, scanned, truncated };
 }
 
+function accountKeyAt(transaction, index) {
+  const key = transaction?.transaction?.message?.accountKeys?.[index];
+  return typeof key === "string" ? key : key?.pubkey || null;
+}
+
+// Havuz/bonding curve gibi program hesapları hariç en büyük sahiplerin payı.
+function walletConcentration(holders, supply) {
+  const ranked = [...holders]
+    .filter(([owner, amount]) => amount > 0n && isWalletAddress(owner))
+    .map(([, amount]) => amount)
+    .sort((left, right) => (left > right ? -1 : left < right ? 1 : 0));
+
+  const topSum = ranked.slice(0, TOP_HOLDER_COUNT).reduce((sum, amount) => sum + amount, 0n);
+  return {
+    topHolderPercent: percentOf(ranked[0] || 0n, supply),
+    top10Percent: percentOf(topSum, supply),
+  };
+}
+
+/**
+ * Dev'in oluşturma anında aldığı token hesabından ilk çıkışı bulur.
+ * Çıkış satış veya başka cüzdana transfer olabilir; ikisi de "dev elden çıkardı"
+ * anlamına gelir. Sadece başarılı işlemler taranır (başarısız sniper işlemleri
+ * bu hesabı referans edip gürültü yaratır).
+ */
+async function findDevFirstOutflow({ mint, creator, creationTx }) {
+  const devBalance = (creationTx?.meta?.postTokenBalances || []).find(
+    (balance) => balance.mint === mint && balance.owner === creator,
+  );
+  if (!devBalance) return { status: "no_initial_position" };
+
+  const devTokenAccount = accountKeyAt(creationTx, devBalance.accountIndex);
+  if (!devTokenAccount) return { status: "no_initial_position" };
+
+  let paginationToken;
+  for (let page = 0; page < MAX_DEV_SELL_PAGES; page++) {
+    const result = await heliusRpc("getTransactionsForAddress", [
+      devTokenAccount,
+      {
+        sortOrder: "asc",
+        limit: DEV_SELL_PAGE_LIMIT,
+        transactionDetails: "full",
+        encoding: "jsonParsed",
+        maxSupportedTransactionVersion: 1,
+        filters: { status: "succeeded" },
+        ...(paginationToken ? { paginationToken } : {}),
+      },
+    ]);
+
+    for (const transaction of result?.data || []) {
+      const delta = mintDeltasByOwner(transaction, mint).get(creator) || 0n;
+      if (delta < 0n) {
+        return {
+          status: "sold",
+          devTokenAccount,
+          soldAt: transaction.blockTime ? new Date(transaction.blockTime * 1000).toISOString() : null,
+          secondsAfterCreation:
+            transaction.blockTime && creationTx.blockTime
+              ? transaction.blockTime - creationTx.blockTime
+              : null,
+          amount: -delta,
+        };
+      }
+    }
+
+    paginationToken = result?.paginationToken;
+    if (!paginationToken) return { status: "not_sold", devTokenAccount };
+  }
+
+  return { status: "unknown_truncated", devTokenAccount };
+}
+
 async function getCreatorHistory(creator, mint) {
   const { data: priorTokens, error } = await supabase
     .from("solana_token_risk")
@@ -234,6 +309,10 @@ async function measureTokenRisk(mint) {
   row.holders_truncated = holderResult.truncated;
   if (holderResult.truncated) partialReasons.push("holders_truncated");
 
+  const concentration = walletConcentration(holders, supply);
+  row.top_holder_ex_pool_percent = concentration.topHolderPercent;
+  row.top10_ex_pool_percent = concentration.top10Percent;
+
   if (!creationResult.found) {
     row.creation_found = false;
     partialReasons.push("creation_not_found");
@@ -293,6 +372,16 @@ async function measureTokenRisk(mint) {
     row.dev_initial_buy_percent = percentOf(acquiredByWallet.get(creator) || 0n, supply);
 
     if (creator) {
+      const outflow = await findDevFirstOutflow({ mint, creator, creationTx });
+      row.dev_sell_status = outflow.status;
+      row.dev_token_account = outflow.devTokenAccount || null;
+      row.dev_first_sell_at = outflow.soldAt || null;
+      row.dev_first_sell_seconds_after_creation = outflow.secondsAfterCreation ?? null;
+      row.dev_first_sell_percent = outflow.amount ? percentOf(outflow.amount, supply) : null;
+      if (outflow.status === "unknown_truncated") partialReasons.push("dev_sell_truncated");
+    }
+
+    if (creator) {
       const history = await getCreatorHistory(creator, mint);
       row.creator_prior_token_count = history.priorTokenCount;
       row.creator_prior_rug_count = history.priorRugCount;
@@ -327,6 +416,8 @@ async function processQueue() {
         await saveRiskRow(row);
         console.log(
           `🛡️ RISK → ${tokenAddress} | dev=${row.dev_hold_percent ?? "N/A"}% | ` +
+            `ilk satış=${row.dev_first_sell_seconds_after_creation ?? row.dev_sell_status ?? "N/A"}${row.dev_first_sell_seconds_after_creation != null ? "s" : ""} | ` +
+            `top10=${row.top10_ex_pool_percent ?? "N/A"}% | ` +
             `bundle=${row.bundle_percent ?? "N/A"}% (${row.bundle_wallet_count ?? "?"} cüzdan) | ` +
             `önceki rug=${row.creator_prior_rug_count ?? "N/A"} | ${row.status}`,
         );
