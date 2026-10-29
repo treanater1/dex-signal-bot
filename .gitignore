@@ -1,0 +1,17 @@
+# Gizli anahtarlar (cüzdan private key'leri, API anahtarları)
+.env
+.env.*
+!.env.example
+
+# Bağımlılıklar
+node_modules/
+
+# Çalışma zamanı durumu ve loglar
+runtime/
+*.log
+
+# Yerel araç dosyaları
+.codex-attachments/
+.vscode/
+.DS_Store
+Thumbs.db
