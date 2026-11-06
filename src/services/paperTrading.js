@@ -18,6 +18,8 @@ const LADDER_PROFIT_PROTECTION_PERCENT = Math.max(
   0,
   Number(process.env.PAPER_LADDER_PROFIT_PROTECTION_PERCENT || 10),
 );
+const NEAR_TARGET_PERCENT = Number(process.env.PAPER_NEAR_TARGET_PERCENT || 85);
+const NEAR_TARGET_EXIT_PERCENT = Number(process.env.PAPER_NEAR_TARGET_EXIT_PERCENT || 50);
 const BATCH_SIZE = 30;
 const MIN_SELLABLE_LIQUIDITY_USD = Math.max(
   0,
@@ -168,7 +170,8 @@ async function openPaperPosition({
         token_symbol: tokenSymbol || null,
         entry_market_cap: entryMarketCap,
         entry_usd_amount: PAPER_TRADE_AMOUNT_USD,
-        // Solana 2x+ deneyi: 2x'te tamamı satılır, -50% zorunlu stop uygulanır.
+        // Solana 2x+ deneyi: 2x'te tamamı satılır, 2x'e yaklaşıp dönerse +50%'de
+        // tamamı satılır, -50% zorunlu stop uygulanır.
         // Eski kademeli pozisyonlar varsa kendi exit_strategy değerleriyle korunur.
         exit_strategy: EXIT_STRATEGY_BASELINE_A,
         current_market_cap: entryMarketCap,
@@ -274,6 +277,7 @@ async function sellPaperPosition({
     LADDER_3X_SELL_25: "PAPER B 3X %25",
     LADDER_4X_SELL_REMAINING: "PAPER B 4X KALAN",
     LADDER_PROFIT_PROTECTION_10: "PAPER B KÂR KORUMA",
+    NEAR_2X_PULLBACK_50: "PAPER 2X'E YAKLAŞIP DÖNDÜ",
     PAPER_STOP_LOSS_50: "PAPER STOP LOSS %50",
   }[exitReason] || "PAPER SELL";
   console.log(
@@ -299,6 +303,13 @@ function inactiveTooLong(lastActivityAt) {
   const timestamp = new Date(lastActivityAt).getTime();
   return Number.isFinite(timestamp)
     && Date.now() - timestamp >= MAX_INACTIVE_MINUTES * 60_000;
+}
+
+// Pozisyon hedefe yaklaşmış (varsayılan +85%) ama 2x yapmadan kârın +50%'sine
+// geri dönmüşse true döner.
+function shouldExitNearTargetPullback(maxChangePercent, changePercent) {
+  return (Number(maxChangePercent) || 0) >= NEAR_TARGET_PERCENT
+    && changePercent <= NEAR_TARGET_EXIT_PERCENT;
 }
 
 async function applyLadderB(position, currentMarketCap, changePercent) {
@@ -387,6 +398,20 @@ async function updatePaperPosition(position, pair, currentMarketCap) {
       changePercent,
       sellPercentOfRemaining: 100,
       exitReason: "PAPER_STOP_LOSS_50",
+    });
+    return;
+  }
+
+  if (
+    exitStrategy === EXIT_STRATEGY_BASELINE_A
+    && shouldExitNearTargetPullback(position.max_change_percent, changePercent)
+  ) {
+    await sellPaperPosition({
+      position,
+      currentMarketCap,
+      changePercent,
+      sellPercentOfRemaining: 100,
+      exitReason: "NEAR_2X_PULLBACK_50",
     });
     return;
   }
@@ -517,6 +542,7 @@ module.exports = {
   PAPER_TRADE_ENABLED,
   PAPER_PROFILE_NAME,
   checkPaperTradeProfile,
+  shouldExitNearTargetPullback,
   openPaperPosition,
   processPaperPositions,
 };

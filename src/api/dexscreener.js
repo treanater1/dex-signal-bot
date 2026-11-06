@@ -88,14 +88,19 @@ function addressesMatch(chainId, left, right) {
 }
 
 // Bir tokenin birden fazla pool/pair'i olabilir. İlk sıradaki pair yerine
-// tokenin base token olduğu en likit pair'i kullanırız.
+// tokenin base token olduğu en likit pair'i kullanırız. Toplu sorgularda liste
+// başka tokenların pair'lerini de içerir; bu yüzden tokenı içermeyen pair seçilmez.
 function selectBestPair(pairs, chainId, tokenAddress) {
   if (!Array.isArray(pairs) || pairs.length === 0) return null;
 
   const baseTokenPairs = pairs.filter((pair) =>
     addressesMatch(chainId, pair.baseToken?.address, tokenAddress),
   );
-  const candidates = baseTokenPairs.length > 0 ? baseTokenPairs : pairs;
+  const candidates = baseTokenPairs.length > 0
+    ? baseTokenPairs
+    : pairs.filter((pair) =>
+        addressesMatch(chainId, pair.quoteToken?.address, tokenAddress),
+      );
 
   return candidates.reduce((best, pair) => {
     const bestLiquidity = Number(best?.liquidity?.usd) || 0;

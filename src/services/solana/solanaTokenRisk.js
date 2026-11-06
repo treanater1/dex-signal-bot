@@ -465,4 +465,7 @@ function enqueueTokenRisk({ chainId, tokenAddress, candidateId = null }) {
 module.exports = {
   enqueueTokenRisk,
   measureTokenRisk,
+  findCreationSignatures,
+  getParsedTransaction,
+  feePayer,
 };

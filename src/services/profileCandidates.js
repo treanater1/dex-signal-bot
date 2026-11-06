@@ -23,6 +23,14 @@ const ID_BATCH_SIZE = 500;
 const BATCH_SIZE = 30;
 const BATCH_DELAY = 250;
 
+// Aynı 24 saatlik takip hem kontrol grubuna hem de bonded sonrası sinyallere
+// uygulanır; iki tablo aynı kolon düzenini kullanır.
+const CANDIDATE_SOURCE = {
+  table: "profile_candidates",
+  outcomesTable: "profile_candidate_outcomes",
+  onlyPairFound: true,
+};
+
 // Aynı profil her taramada yeniden görünür; DB'ye yalnızca ilk gözlem yazılır.
 const recordedCandidateKeys = new Set();
 // "candidateId:timeframe" → grace penceresinde pair'in bulunamadığı deneme sayısı.
@@ -137,7 +145,7 @@ async function linkCandidateToSignal({
   }
 }
 
-async function loadTrackedCandidates(now) {
+async function loadTrackedCandidates(now, source) {
   // Grace'in iki katı: 24h ölçümü grace sonrasında da en az bir tur görülüp
   // missed/pair_missing olarak kapatılabilsin.
   const since = new Date(
@@ -146,18 +154,20 @@ async function loadTrackedCandidates(now) {
   const candidates = [];
 
   for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("profile_candidates")
+    let query = supabase
+      .from(source.table)
       .select(
         "id, chain_id, token_address, detected_at, market_cap, liquidity_usd, max_market_cap, max_change_percent, min_market_cap, min_change_percent",
-      )
-      .eq("pair_found", true)
+      );
+    if (source.onlyPairFound) query = query.eq("pair_found", true);
+
+    const { data, error } = await query
       .gt("market_cap", 0)
       .gte("detected_at", since)
       .order("detected_at", { ascending: false })
       .range(from, from + PAGE_SIZE - 1);
 
-    if (error) throw new Error(`Profile candidates query error: ${error.message}`);
+    if (error) throw new Error(`${source.table} query error: ${error.message}`);
 
     candidates.push(...(data || []));
     if (!data || data.length < PAGE_SIZE) break;
@@ -167,7 +177,7 @@ async function loadTrackedCandidates(now) {
   for (let i = 0; i < candidates.length; i += ID_BATCH_SIZE) {
     const ids = candidates.slice(i, i + ID_BATCH_SIZE).map((c) => c.id);
     const { data, error } = await supabase
-      .from("profile_candidate_outcomes")
+      .from(source.outcomesTable)
       .select("candidate_id, timeframe")
       .in("candidate_id", ids);
 
@@ -197,19 +207,19 @@ function outcomeRow(candidate, timeframe, status, pair = null) {
   };
 }
 
-async function saveOutcomeRows(rows) {
+async function saveOutcomeRows(rows, source) {
   if (rows.length === 0) return;
 
   const { error } = await supabase
-    .from("profile_candidate_outcomes")
+    .from(source.outcomesTable)
     .upsert(rows, { onConflict: "candidate_id,timeframe", ignoreDuplicates: true });
 
   if (error) throw new Error(`Candidate outcome save error: ${error.message}`);
 }
 
-async function processProfileCandidates() {
+async function processProfileCandidates(source = CANDIDATE_SOURCE) {
   const now = Date.now();
-  const candidates = await loadTrackedCandidates(now);
+  const candidates = await loadTrackedCandidates(now, source);
   if (candidates.length === 0) return { tracked: 0, outcomes: 0 };
 
   const outcomeRows = [];
@@ -309,7 +319,7 @@ async function processProfileCandidates() {
 
         if (extremesUpdate) {
           const { error } = await supabase
-            .from("profile_candidates")
+            .from(source.table)
             .update(extremesUpdate)
             .eq("id", candidate.id);
 
@@ -323,7 +333,7 @@ async function processProfileCandidates() {
     }
   }
 
-  await saveOutcomeRows(outcomeRows);
+  await saveOutcomeRows(outcomeRows, source);
 
   return { tracked, outcomes: outcomeRows.length };
 }

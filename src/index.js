@@ -41,6 +41,10 @@ const { publishAdaptiveAnalyzerCard } = require("./services/adaptiveAnalyzerCard
 
 const { sendTelegramMessage } = require("./services/telegram");
 const { checkFilters } = require("./services/filter");
+const {
+  scanBondedProfiles,
+  processBondedProfileSignals,
+} = require("./services/bondedProfileSignals");
 const { calculateScore } = require("./services/scoring");
 const { getAdaptiveModel } = require("./services/adaptiveModel");
 const { calculateMultiTimeframeAdaptiveScore } = require("./services/adaptiveScorer");
@@ -1483,6 +1487,20 @@ async function runProfileCandidateTracking() {
     }
   } catch (error) {
     console.log("⚠️ Kontrol grubu takibi başarısız:", error.message);
+  }
+
+  // Bonded sonrası profil sinyalleri: yalnızca ölçüm, Telegram/paper trade yok.
+  try {
+    const scan = await scanBondedProfiles();
+    if (scan.rows.length > 0) {
+      console.log(
+        `🎓 Bonded izleme: ${scan.watched} token izlendi, ${scan.passed} sinyal, ${scan.failed} elendi.`
+      );
+    }
+
+    await processBondedProfileSignals();
+  } catch (error) {
+    console.log("⚠️ Bonded profil takibi başarısız:", error.message);
   } finally {
     profileCandidateProcessing = false;
   }
